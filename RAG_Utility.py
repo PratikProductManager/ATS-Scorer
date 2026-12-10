@@ -1,11 +1,19 @@
+
 import os
 import shutil
 import streamlit as st
+
 from dotenv import load_dotenv
 
-from langchain_community.document_loaders import PyPDFLoader, TextLoader
+from langchain_community.document_loaders import (
+    PyPDFLoader,
+    TextLoader
+)
+
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+
 from langchain_huggingface import HuggingFaceEmbeddings
+
 from langchain_chroma import Chroma
 
 from langchain_core.runnables import RunnablePassthrough
@@ -15,88 +23,123 @@ from langchain_core.prompts import PromptTemplate
 from langchain_groq import ChatGroq
 
 
-# -------------------------------------------------
-# 1. Setup
-# -------------------------------------------------
+# =================================================
+# 1. SETUP
+# =================================================
 
 load_dotenv()
 
 working_dir = os.path.dirname(os.path.abspath(__file__))
 
-VECTOR_DB_PATH = os.path.join(working_dir, "doc_vectorstore")
+VECTOR_DB_PATH = os.path.join(
+    working_dir,
+    "doc_vectorstore"
+)
 
-# Get NVIDIA API key from Streamlit Secrets or .env
+
+# =================================================
+# 2. GROQ API KEY CONFIGURATION
+# =================================================
+
 try:
-    NVIDIA_API_KEY = st.secrets["NVIDIA_API_KEY"]
+    GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
 except (KeyError, FileNotFoundError):
-    NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
-if not NVIDIA_API_KEY:
+if not GROQ_API_KEY:
     raise ValueError(
-        "NVIDIA_API_KEY is missing. Add it to Streamlit Secrets "
-        "or your .env file."
+        "GROQ_API_KEY is missing. "
+        "Please add it to Streamlit Secrets or your .env file."
     )
 
-os.environ["NVIDIA_API_KEY"] = NVIDIA_API_KEY
+
+# =================================================
+# 3. INITIALIZE EMBEDDING MODEL
+# =================================================
+
+@st.cache_resource
+def load_embedding_model():
+
+    return HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2",
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True}
+    )
 
 
-# -------------------------------------------------
-# 2. Initialize Embedding Model and LLM
-# -------------------------------------------------
+embedding = load_embedding_model()
 
-embedding = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-MiniLM-L6-v2",
-    model_kwargs={"device": "cpu"},
-    encode_kwargs={"normalize_embeddings": True}
-)
 
-llm = ChatGroq(
-    model="openai/gpt-oss-120b",
-    temperature=0,
-    api_key=os.getenv("GROQ_API_KEY")
-)
-# -------------------------------------------------
-# 3. Load Resume + ATS Guidelines into Chroma
-# -------------------------------------------------
+# =================================================
+# 4. INITIALIZE GROQ LLM
+# =================================================
+
+@st.cache_resource
+def load_llm():
+
+    return ChatGroq(
+        model="openai/gpt-oss-120b",
+        temperature=0,
+        api_key=GROQ_API_KEY
+    )
+
+
+llm = load_llm()
+
+
+# =================================================
+# 5. PROCESS RESUME AND ATS GUIDELINES
+# =================================================
 
 def process_documents_to_chroma(resume_file):
 
     try:
+
         documents = []
 
-        # Resume path
-        resume_path = os.path.join(working_dir, resume_file)
+        # Resume file path
+        resume_path = os.path.join(
+            working_dir,
+            os.path.basename(resume_file)
+        )
 
-        # Guidelines path
+        # Guidelines file path
         guidelines_path = os.path.join(
             working_dir,
             "ats_guidelines.txt"
         )
 
-        # Validate files
+        # Validate resume
         if not os.path.isfile(resume_path):
             raise FileNotFoundError(
-                f"Resume file not found: {resume_path}"
+                "Uploaded resume file not found."
             )
 
+        # Validate guidelines
         if not os.path.isfile(guidelines_path):
             raise FileNotFoundError(
-                f"ATS guidelines file not found: {guidelines_path}"
+                "ats_guidelines.txt file not found."
             )
 
-        # Load Resume
+        # Load PDF resume
         resume_loader = PyPDFLoader(resume_path)
-        documents.extend(resume_loader.load())
 
-        # Load ATS Guidelines
+        resume_documents = resume_loader.load()
+
+        if not resume_documents:
+            raise ValueError(
+                "Unable to extract text from the uploaded PDF."
+            )
+
+        documents.extend(resume_documents)
+
+        # Load ATS guidelines
         guidelines_loader = TextLoader(
             guidelines_path,
             encoding="utf-8"
         )
-        documents.extend(guidelines_loader.load())
 
-        if not documents:
-            raise ValueError("No documents found.")
+        documents.extend(guidelines_loader.load())
 
         # Split documents
         splitter = RecursiveCharacterTextSplitter(
@@ -107,108 +150,156 @@ def process_documents_to_chroma(resume_file):
         texts = splitter.split_documents(documents)
 
         if not texts:
-            raise ValueError("Document splitting returned no text.")
+            raise ValueError(
+                "No text chunks generated from documents."
+            )
 
         # Remove previous vector database
         if os.path.exists(VECTOR_DB_PATH):
             shutil.rmtree(VECTOR_DB_PATH)
 
-        # Create Chroma vector database
-        vectordb = Chroma.from_documents(
+        # Create ChromaDB
+        Chroma.from_documents(
             documents=texts,
             embedding=embedding,
             persist_directory=VECTOR_DB_PATH
         )
 
-        return "Documents processed and stored successfully!"
+        return "Resume and ATS guidelines processed successfully!"
 
     except Exception as e:
-        print("Error in process_documents_to_chroma:", str(e))
+
+        print("Document Processing Error:", repr(e))
+
         raise RuntimeError(
-            f"Failed to process documents: {str(e)}"
+            f"Document processing failed: {str(e)}"
         ) from e
 
 
-# -------------------------------------------------
-# 4. Create ATS Evaluation Chain
-# -------------------------------------------------
+# =================================================
+# 6. CREATE ATS EVALUATION CHAIN
+# =================================================
 
 def create_ats_chain(retriever):
 
     prompt = PromptTemplate.from_template(
+
         """
 You are an advanced Applicant Tracking System (ATS).
 
-Evaluate the resume against the job description
-using professional ATS best practices.
+Your task is to evaluate a candidate's resume against
+the provided job description.
 
 JOB DESCRIPTION:
 {question}
 
-RETRIEVED CONTEXT (Resume + ATS Guidelines):
+RETRIEVED RESUME AND ATS GUIDELINES:
 {context}
 
-Analyze the resume carefully and return:
+EVALUATION REQUIREMENTS:
+
+Analyze the resume and generate a professional ATS report.
+
+Include the following sections:
 
 1. ATS Compatibility Score (0-100)
+
 2. Matching Skills
-3. Missing / Non-matching Skills
+   Identify skills that match the job description.
+
+3. Missing Skills
+   Identify important skills required by the job
+   description that are absent from the resume.
+
 4. Resume Strengths
-5. Scope of Improvement
-6. Formatting and ATS Compatibility Issues
-7. Clear Recommendations to Improve the Resume
+   Highlight the candidate's strongest qualifications.
 
-Scoring Guidelines:
-- Relevant skills: 30 points
-- Work experience: 25 points
+5. Work Experience Analysis
+   Evaluate the relevance of the candidate's experience.
+
+6. Education Analysis
+   Evaluate educational qualifications.
+
+7. ATS Formatting Issues
+   Identify formatting and readability problems.
+
+8. Improvement Recommendations
+   Provide practical suggestions to improve the resume.
+
+SCORING CRITERIA:
+
+- Relevant Skills: 30 points
+- Work Experience: 25 points
 - Education: 15 points
-- Keywords: 20 points
-- ATS formatting: 10 points
+- Job Description Keywords: 20 points
+- ATS Formatting: 10 points
 
-Do not assume skills or experience that are not present
-in the resume.
+IMPORTANT RULES:
 
-Be concise, structured, accurate, and professional.
+- Calculate the score out of 100.
+- Do not invent qualifications or experience.
+- Base your evaluation only on the retrieved resume content.
+- Distinguish between missing information and confirmed
+  lack of a qualification.
+- Provide specific recommendations.
+- Do not award points without supporting evidence.
+
+Return the report in a clear, structured format.
 """
     )
 
     ats_chain = (
+
         {
             "context": retriever,
             "question": RunnablePassthrough()
         }
+
         | prompt
         | llm
         | StrOutputParser()
+
     )
 
     return ats_chain
 
 
-# -------------------------------------------------
-# 5. Evaluate Resume Against Job Description
-# -------------------------------------------------
+# =================================================
+# 7. EVALUATE RESUME AGAINST JOB DESCRIPTION
+# =================================================
 
 def evaluate_resume(job_description):
 
     try:
 
-        if not os.path.exists(VECTOR_DB_PATH):
-            raise FileNotFoundError(
-                "Vector database not found. "
-                "Please upload and process your resume first."
-            )
-
+        # Validate job description
         if not job_description or not job_description.strip():
+
             raise ValueError(
-                "Please provide a valid job description."
+                "Please enter a valid job description."
             )
 
-        # Load existing Chroma database
+        # Validate vector database
+        if not os.path.isdir(VECTOR_DB_PATH):
+
+            raise FileNotFoundError(
+                "Resume vector database not found. "
+                "Please upload your resume again."
+            )
+
+        # Load ChromaDB
         vectordb = Chroma(
             persist_directory=VECTOR_DB_PATH,
             embedding_function=embedding
         )
+
+        # Check whether documents exist
+        if vectordb._collection.count() == 0:
+
+            raise ValueError(
+                "Vector database is empty. "
+                "Please upload your resume again."
+            )
 
         # Create retriever
         retriever = vectordb.as_retriever(
@@ -218,13 +309,17 @@ def evaluate_resume(job_description):
         # Create ATS chain
         ats_chain = create_ats_chain(retriever)
 
-        # Generate evaluation
-        result = ats_chain.invoke(job_description)
+        # Generate ATS evaluation
+        result = ats_chain.invoke(
+            job_description.strip()
+        )
 
         return result
 
     except Exception as e:
-        print("Error in evaluate_resume:", str(e))
+
+        print("ATS Evaluation Error:", repr(e))
+
         raise RuntimeError(
             f"Resume evaluation failed: {str(e)}"
         ) from e
