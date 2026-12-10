@@ -44,9 +44,10 @@ os.environ["NVIDIA_API_KEY"] = NVIDIA_API_KEY
 # 2. Initialize Embedding Model and LLM
 # -------------------------------------------------
 
-embedding = NVIDIAEmbeddings(
-    model="nvidia/llama-3.2-nv-embedqa-1b-v2",
-    api_key=NVIDIA_API_KEY
+embedding = HuggingFaceEmbeddings(
+    model_name="sentence-transformers/all-MiniLM-L6-v2",
+    model_kwargs={"device": "cpu"},
+    encode_kwargs={"normalize_embeddings": True}
 )
 
 llm = ChatNVIDIA(
