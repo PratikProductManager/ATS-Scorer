@@ -19,8 +19,9 @@ from langchain_nvidia_ai_endpoints import NVIDIAEmbeddings, ChatNVIDIA
 load_dotenv()
 working_dir = os.path.dirname(os.path.abspath(__file__))
 
-embedding = NVIDIAEmbeddings(model="nvidia/nv-embed-v1")
-
+embedding = NVIDIAEmbeddings(
+    model="nvidia/llama-3.2-nv-embedqa-1b-v2"
+)
 llm = ChatNVIDIA(
     model="meta/llama-3.3-70b-instruct",
     temperature=0
