@@ -12,7 +12,7 @@ from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import PromptTemplate
 
-from langchain_nvidia_ai_endpoints import ChatNVIDIA
+from langchain_groq import ChatGroq
 
 
 # -------------------------------------------------
@@ -50,12 +50,11 @@ embedding = HuggingFaceEmbeddings(
     encode_kwargs={"normalize_embeddings": True}
 )
 
-llm = ChatNVIDIA(
-    model="meta/llama-3.3-70b-instruct",
+llm = ChatGroq(
+    model="openai/gpt-oss-120b",
     temperature=0,
-    api_key=NVIDIA_API_KEY
+    api_key=os.getenv("GROQ_API_KEY")
 )
-
 
 # -------------------------------------------------
 # 3. Load Resume + ATS Guidelines into Chroma
